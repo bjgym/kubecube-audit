@@ -1,0 +1,182 @@
+/*
+Copyright 2021 KubeCube Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	v1 "audit/pkg/backend/v1"
+	"github.com/gin-gonic/gin"
+)
+
+// TestAuditQueryBindsAgentFilters pins the query parameter names the console and
+// the acceptance script use. They must match the optional Event fields the agent
+// handlers fill in, otherwise the session/tool chain is stored but not
+// retrievable.
+func TestAuditQueryBindsAgentFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet,
+		"/api/v1/cube/audit?sessionUID=sess-7f3a&groupUID=grp-8f2c&requestId=req-5e77&tool=describe_group", nil)
+
+	var query auditQuery
+	if err := c.Bind(&query); err != nil {
+		t.Fatalf("bind audit query: %v", err)
+	}
+
+	want := auditQuery{
+		SessionUID: "sess-7f3a",
+		GroupUID:   "grp-8f2c",
+		RequestID:  "req-5e77",
+		Tool:       "describe_group",
+	}
+	if query != want {
+		t.Fatalf("bound query = %+v, want %+v", query, want)
+	}
+}
+
+// TestBuildQueryAgentFilters checks that the four agent filters turn into
+// MatchQuery clauses on the Event wire names. The repository ships no
+// elasticsearch index template, so those fields only ever get the dynamic
+// text+keyword mapping and a TermQuery would not match them.
+func TestBuildQueryAgentFilters(t *testing.T) {
+	q := buildQuery(auditQuery{
+		SessionUID: "sess-7f3a",
+		GroupUID:   "grp-8f2c",
+		RequestID:  "req-5e77",
+		Tool:       "describe_group",
+	})
+
+	src, err := q.Source()
+	if err != nil {
+		t.Fatalf("build query source: %v", err)
+	}
+	b, err := json.Marshal(src)
+	if err != nil {
+		t.Fatalf("marshal query source: %v", err)
+	}
+
+	for _, want := range []string{
+		`{"match":{"SessionUID":{"query":"sess-7f3a"}}}`,
+		`{"match":{"GroupUID":{"query":"grp-8f2c"}}}`,
+		`{"match":{"RequestID":{"query":"req-5e77"}}}`,
+		`{"match":{"Tool":{"query":"describe_group"}}}`,
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("query %s does not contain %s", b, want)
+		}
+	}
+
+	// No parameter means no agent clause: otherwise the filter would match
+	// nothing at all.
+	emptySrc, err := buildQuery(auditQuery{}).Source()
+	if err != nil {
+		t.Fatalf("build empty query source: %v", err)
+	}
+	empty, err := json.Marshal(emptySrc)
+	if err != nil {
+		t.Fatalf("marshal empty query source: %v", err)
+	}
+	for _, name := range []string{"SessionUID", "GroupUID", "RequestID", "Tool"} {
+		if strings.Contains(string(empty), name) {
+			t.Errorf("empty query unexpectedly filters on %s: %s", name, empty)
+		}
+	}
+}
+
+// TestWriteCsvAgentColumns keeps the exported audit log aligned with the query
+// filters: the CSV header carries the agent columns and every row fills them in
+// the same order, so an operator who filtered by sessionUID can follow the same
+// session in the export.
+func TestWriteCsvAgentColumns(t *testing.T) {
+	events := []v1.Event{{
+		EventTime:         1732600000123,
+		EventVersion:      "V1",
+		EventName:         "AgentTool.Call",
+		SourceIpAddress:   "10.0.0.7",
+		RequestId:         "event-id",
+		RequestMethod:     http.MethodPost,
+		RequestParameters: `{"querystring":{},"body":"{}","header":{}}`,
+		ResponseStatus:    http.StatusOK,
+		Url:               "/api/v1/cube/agent/tools/describe_group",
+		UserIdentity:      &v1.UserIdentity{AccountId: "agent"},
+		SessionUID:        "sess-7f3a",
+		GroupUID:          "grp-8f2c",
+		PermissionUID:     "perm-3d91",
+		RequestID:         "req-5e77",
+		Tool:              "describe_group",
+		Decision:          "allow",
+		DurationMs:        42,
+		ArgsHash:          "sha256:0a1b2c",
+		Result:            "Accepted",
+	}}
+
+	buf, errInfo := writeCsv(events)
+	if errInfo != nil {
+		t.Fatalf("write csv: %+v", errInfo)
+	}
+
+	// writeCsv prefixes the file with a UTF-8 BOM for Excel.
+	content := strings.TrimPrefix(buf.String(), "\xEF\xBB\xBF")
+	records, err := csv.NewReader(strings.NewReader(content)).ReadAll()
+	if err != nil {
+		t.Fatalf("read csv: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("csv has %d records, want 2: %v", len(records), records)
+	}
+
+	wantHeader := []string{
+		"eventID", "userIdentity", "time", "IPAddress", "eventName", "requestMethod", "requestParams", "statusCode", "Url",
+		"sessionUID", "groupUID", "permissionUID", "requestID", "tool", "decision", "durationMs", "argsHash", "result",
+	}
+	if !reflect.DeepEqual(records[0], wantHeader) {
+		t.Fatalf("csv header = %v, want %v", records[0], wantHeader)
+	}
+	if len(records[1]) != len(wantHeader) {
+		t.Fatalf("csv row has %d columns, want %d: %v", len(records[1]), len(wantHeader), records[1])
+	}
+
+	wantValues := map[string]string{
+		"eventID":       "event-id",
+		"userIdentity":  "agent",
+		"sessionUID":    "sess-7f3a",
+		"groupUID":      "grp-8f2c",
+		"permissionUID": "perm-3d91",
+		"requestID":     "req-5e77",
+		"tool":          "describe_group",
+		"decision":      "allow",
+		"durationMs":    "42",
+		"argsHash":      "sha256:0a1b2c",
+		"result":        "Accepted",
+	}
+	for i, name := range records[0] {
+		want, ok := wantValues[name]
+		if !ok {
+			continue
+		}
+		if records[1][i] != want {
+			t.Errorf("csv column %q = %q, want %q", name, records[1][i], want)
+		}
+	}
+}

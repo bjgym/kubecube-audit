@@ -16,6 +16,15 @@ limitations under the License.
 
 package v1
 
+// Event mirrors KubeCube's
+// pkg/apiserver/middlewares/audit/event.go:Event. The two types must stay
+// identical field by field, in the same order, with the same types and no json
+// tags (so the JSON wire name of every field is its Go field name). Adding,
+// renaming or retyping a field here without doing the same on the cube side
+// silently drops the value between cube and Elasticsearch.
+//
+// The agent/MCP block (SessionUID ... Result) is optional and only set by the
+// agent handlers and the agent CRUD/approval handlers on the cube side.
 type Event struct {
 	EventTime         int64
 	EventVersion      string
@@ -29,13 +38,39 @@ type Event struct {
 	ResponseStatus    int
 	ResponseElements  string
 	EventType         string
+	ResourceReports   []Resource
 	ErrorCode         string
 	ErrorMessage      string
 	Url               string
 	UserIdentity      *UserIdentity
 	ApiAction         string
 	ApiVersion        string
-	ResourceReports   []Resource
+	EventSource       string
+
+	// SessionUID is the UID of the AgentSession the event belongs to.
+	SessionUID string
+	// GroupUID is the UID of the ResourceGroup the event belongs to.
+	GroupUID string
+	// PermissionUID is the UID of the AgentPermission the event belongs to.
+	PermissionUID string
+	// RequestID is the id of the asynchronous receipt (PermissionRequest,
+	// ChangeRequest or SmokeTest) the event belongs to. It is not the same
+	// thing as RequestId above, which identifies the audit event itself.
+	RequestID string
+	// Tool is the MCP tool name for an AgentTool.Call event.
+	Tool string
+	// Decision is the authorization decision of an AgentTool.Call event
+	// (allow, deny or error).
+	Decision string
+	// DurationMs is the wall-clock duration of the audited operation in
+	// milliseconds.
+	DurationMs int64
+	// ArgsHash is a stable hash of the tool arguments. The arguments
+	// themselves stay out of the audit log so that secrets do not leak.
+	ArgsHash string
+	// Result is the short result of the audited operation (for example a
+	// receipt kind/phase).
+	Result string
 }
 
 type UserIdentity struct {

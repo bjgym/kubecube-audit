@@ -56,6 +56,14 @@ type auditQuery struct {
 	Size            int    `form:"size,omitempty"`
 	SortBy          string `form:"sortBy,omitempty"`
 	SortAsc         bool   `form:"sortAsc,omitempty"`
+
+	// Agent/MCP filters. They match the optional fields of v1.Event one to
+	// one, so the console can follow one session, group, receipt or tool
+	// across the whole create/permission/call/approve/land chain.
+	SessionUID string `form:"sessionUID,omitempty"`
+	GroupUID   string `form:"groupUID,omitempty"`
+	RequestID  string `form:"requestId,omitempty"`
+	Tool       string `form:"tool,omitempty"`
 }
 
 type EsResult struct {
@@ -170,7 +178,8 @@ func ExportAuditLog(c *gin.Context) {
 
 func writeCsv(events []v1.Event) (bytes.Buffer, *errcode.ErrorInfo) {
 	data := [][]string{
-		{"eventID", "userIdentity", "time", "IPAddress", "eventName", "requestMethod", "requestParams", "statusCode", "Url"},
+		{"eventID", "userIdentity", "time", "IPAddress", "eventName", "requestMethod", "requestParams", "statusCode", "Url",
+			"sessionUID", "groupUID", "permissionUID", "requestID", "tool", "decision", "durationMs", "argsHash", "result"},
 	}
 	for _, event := range events {
 		timef := time.Unix(event.EventTime, 0).Format("2006-01-02 15:04:05")
@@ -180,7 +189,8 @@ func writeCsv(events []v1.Event) (bytes.Buffer, *errcode.ErrorInfo) {
 		} else {
 			accountId = event.UserIdentity.AccountId
 		}
-		data = append(data, []string{event.RequestId, accountId, timef, event.SourceIpAddress, event.EventName, event.RequestMethod, event.RequestParameters, strconv.Itoa(event.ResponseStatus), event.Url})
+		data = append(data, []string{event.RequestId, accountId, timef, event.SourceIpAddress, event.EventName, event.RequestMethod, event.RequestParameters, strconv.Itoa(event.ResponseStatus), event.Url,
+			event.SessionUID, event.GroupUID, event.PermissionUID, event.RequestID, event.Tool, event.Decision, strconv.FormatInt(event.DurationMs, 10), event.ArgsHash, event.Result})
 	}
 
 	dataBytes := &bytes.Buffer{}
@@ -207,41 +217,7 @@ func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 	}
 
 	// structure filter
-	boolQ := elastic.NewBoolQuery()
-
-	// filter username
-	if len(strings.TrimSpace(query.UserName)) > 0 {
-		boolQ.Filter(elastic.NewTermQuery("UserIdentity.AccountId", query.UserName))
-	}
-
-	// filter time
-	if query.EndTime > 0 && query.StartTime <= 0 {
-		boolQ.Filter(elastic.NewRangeQuery("EventTime").Lte(query.EndTime))
-	} else if query.EndTime <= 0 && query.StartTime > 0 {
-		boolQ.Filter(elastic.NewRangeQuery("EventTime").Gte(query.StartTime))
-	} else if query.EndTime > 0 && query.StartTime > 0 {
-		boolQ.Filter(elastic.NewRangeQuery("EventTime").Lte(query.EndTime).Gte(query.StartTime))
-	}
-
-	// filter ip
-	if len(strings.TrimSpace(query.SourceIpAddress)) > 0 {
-		boolQ.Filter(elastic.NewTermQuery("SourceIpAddress", query.SourceIpAddress))
-	}
-
-	// fuzzy filter resource name
-	if len(strings.TrimSpace(query.ResourceName)) > 0 {
-		boolQ.Must(elastic.NewMatchQuery("ResourceReports.ResourceName", query.ResourceName))
-	}
-
-	// fuzzy filter event name
-	if len(strings.TrimSpace(query.EventName)) > 0 {
-		boolQ.Must(elastic.NewMatchQuery("EventName", query.EventName))
-	}
-
-	// filter status code
-	if query.ResponseStatus > 0 {
-		boolQ.Filter(elastic.NewTermQuery("ResponseStatus", query.ResponseStatus))
-	}
+	boolQ := buildQuery(query)
 
 	if query.SortBy == "" {
 		query.SortBy = "EventTime"
@@ -279,6 +255,67 @@ func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 		clog.Debug("search audit log result from es is 0")
 	}
 	return esResult, nil
+}
+
+// buildQuery turns the query parameters into the elasticsearch bool query.
+// Filters on exact identity (user, IP, status, session/group/permission UIDs,
+// request id, tool) are filters; free-text filters (resource name, event name)
+// are must-match. The agent/MCP fields are matched with MatchQuery because the
+// repository ships no elasticsearch index template, so those fields get the
+// dynamic text+keyword mapping and a TermQuery on the analyzed text field would
+// not match.
+func buildQuery(query auditQuery) *elastic.BoolQuery {
+	boolQ := elastic.NewBoolQuery()
+
+	// filter username
+	if len(strings.TrimSpace(query.UserName)) > 0 {
+		boolQ.Filter(elastic.NewTermQuery("UserIdentity.AccountId", query.UserName))
+	}
+
+	// filter time
+	if query.EndTime > 0 && query.StartTime <= 0 {
+		boolQ.Filter(elastic.NewRangeQuery("EventTime").Lte(query.EndTime))
+	} else if query.EndTime <= 0 && query.StartTime > 0 {
+		boolQ.Filter(elastic.NewRangeQuery("EventTime").Gte(query.StartTime))
+	} else if query.EndTime > 0 && query.StartTime > 0 {
+		boolQ.Filter(elastic.NewRangeQuery("EventTime").Lte(query.EndTime).Gte(query.StartTime))
+	}
+
+	// filter ip
+	if len(strings.TrimSpace(query.SourceIpAddress)) > 0 {
+		boolQ.Filter(elastic.NewTermQuery("SourceIpAddress", query.SourceIpAddress))
+	}
+
+	// fuzzy filter resource name
+	if len(strings.TrimSpace(query.ResourceName)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("ResourceReports.ResourceName", query.ResourceName))
+	}
+
+	// fuzzy filter event name
+	if len(strings.TrimSpace(query.EventName)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("EventName", query.EventName))
+	}
+
+	// filter status code
+	if query.ResponseStatus > 0 {
+		boolQ.Filter(elastic.NewTermQuery("ResponseStatus", query.ResponseStatus))
+	}
+
+	// filter the agent session, resource group, receipt and tool
+	if len(strings.TrimSpace(query.SessionUID)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("SessionUID", query.SessionUID))
+	}
+	if len(strings.TrimSpace(query.GroupUID)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("GroupUID", query.GroupUID))
+	}
+	if len(strings.TrimSpace(query.RequestID)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("RequestID", query.RequestID))
+	}
+	if len(strings.TrimSpace(query.Tool)) > 0 {
+		boolQ.Must(elastic.NewMatchQuery("Tool", query.Tool))
+	}
+
+	return boolQ
 }
 
 func checkIsAdmin(userName string) bool {
