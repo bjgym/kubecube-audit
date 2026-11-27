@@ -1,3 +1,7 @@
+# v1.3.0
+##Feature:
+- record what an AI agent session did: the session, the group, the authorization, the receipt, the tool, the decision and how long the call took. The cube side and this service spell the fields identically, and the event type that was being dropped in transit (EventSource) is carried now too
+- search by `sessionUID`, `groupUID`, `requestId` and `tool`, and export the nine new columns in the CSV
 # v1.2.0
 2022-4-26
 ##Enhance:
