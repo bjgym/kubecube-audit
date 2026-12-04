@@ -108,6 +108,12 @@ func SearchAuditLog(c *gin.Context) {
 	if query.Size <= 0 {
 		query.Size = 10
 	}
+	// A caller that asks for the first page often omits `page` entirely, and a
+	// From of (0-1)*Size is a negative offset elasticsearch answers with 400.
+	// Page is one-based from here on.
+	if query.Page == 0 {
+		query.Page = 1
+	}
 
 	result, err := searchLog(query)
 	if err != nil {
