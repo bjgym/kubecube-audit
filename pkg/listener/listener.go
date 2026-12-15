@@ -20,6 +20,11 @@ import (
 	"audit/pkg/backend"
 	"audit/pkg/utils/env"
 	"context"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/kubecube-io/kubecube/pkg/apis"
 	hotplugv1 "github.com/kubecube-io/kubecube/pkg/apis/hotplug/v1"
 	"github.com/kubecube-io/kubecube/pkg/clog"
@@ -35,12 +40,22 @@ const (
 	hotPlugComponentNameAudit         = "audit"
 	hotPlugComponentEnabled           = "enabled"
 	hotPlugComponentNameElasticsearch = "elasticsearch"
+
+	// The audit Deployment is a chart component now, so the old hotplug
+	// `audit` entry no longer exists. Audit is still gated on a destination:
+	// the hotplug Elasticsearch status, the webhook env, or an Elasticsearch
+	// answering at the configured address (the deployment can be pointed at an
+	// externally managed ES that no hotplug entry describes). The probe catches
+	// an ES that comes up after the Deployment started.
+	esProbeInterval = 30 * time.Second
+	esProbeTimeout  = 2 * time.Second
 )
 
 var (
-	auditEnable                 = false
-	internalElasticSearchEnable = false
-	elasticSearchEnable         = false
+	stateMu                     sync.Mutex
+	auditExplicitlyDisabled     bool
+	internalElasticSearchEnable bool
+	elasticSearchReachable      bool
 )
 
 func Listener() {
@@ -75,34 +90,24 @@ func Listener() {
 			clog.Error("watch an error obj: %+v", newObj)
 			return
 		}
-		components := hotplug.Spec.Component
-		if hotplug.Spec.Component == nil {
-			backend.SendElasticSearch = false
-			return
-		}
-		for _, component := range components {
-			if component.Name == hotPlugComponentNameAudit {
-				if component.Status == hotPlugComponentEnabled {
-					auditEnable = true
-				} else {
-					backend.SendElasticSearch = false
-					return
-				}
-			}
-			if component.Name == hotPlugComponentNameElasticsearch {
-				if component.Status == hotPlugComponentEnabled {
-					internalElasticSearchEnable = true
-				}
+		auditDisabled := false
+		hotplugES := false
+		for _, component := range hotplug.Spec.Component {
+			switch component.Name {
+			case hotPlugComponentNameAudit:
+				// Older charts declare audit in the common hotplug. A missing
+				// entry means the current chart's chart-component switch is on,
+				// because the Deployment only exists when that switch is.
+				auditDisabled = component.Status != hotPlugComponentEnabled
+			case hotPlugComponentNameElasticsearch:
+				hotplugES = component.Status == hotPlugComponentEnabled
 			}
 		}
-		if env.Webhook() != nil {
-			elasticSearchEnable = true
-		} else if internalElasticSearchEnable {
-			elasticSearchEnable = true
-		}
-		if auditEnable && elasticSearchEnable {
-			backend.SendElasticSearch = true
-		}
+		stateMu.Lock()
+		auditExplicitlyDisabled = auditDisabled
+		internalElasticSearchEnable = hotplugES
+		stateMu.Unlock()
+		refresh()
 	}
 
 	informer.AddEventHandler(toolcache.ResourceEventHandlerFuncs{
@@ -114,9 +119,53 @@ func Listener() {
 		},
 	})
 
+	go watchElasticsearch()
+
 	err = c.Start(ctx)
 	if err != nil {
 		clog.Error("start cache error: %s", err)
 		return
+	}
+}
+
+// decide reports whether audit may send. It is pure so the rules above are
+// testable without a cluster: the current chart no longer declares an audit
+// hotplug entry, and the destination can be a webhook or a reachable ES.
+func decide(auditDisabled, hotplugES, webhook, reachable bool) bool {
+	return !auditDisabled && (hotplugES || webhook || reachable)
+}
+
+func refresh() {
+	stateMu.Lock()
+	enabled := decide(auditExplicitlyDisabled, internalElasticSearchEnable, env.Webhook() != nil, elasticSearchReachable)
+	stateMu.Unlock()
+	backend.SendElasticSearch = enabled
+}
+
+func probeElasticsearch() bool {
+	target := env.ElasticSearchHost()
+	if target == nil {
+		return false
+	}
+	client := &http.Client{Timeout: esProbeTimeout}
+	response, err := client.Get(strings.TrimRight(target.Host, "/") + "/_cluster/health")
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	return response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices
+}
+
+func watchElasticsearch() {
+	for {
+		reachable := probeElasticsearch()
+		stateMu.Lock()
+		changed := reachable != elasticSearchReachable
+		elasticSearchReachable = reachable
+		stateMu.Unlock()
+		if changed {
+			refresh()
+		}
+		time.Sleep(esProbeInterval)
 	}
 }
