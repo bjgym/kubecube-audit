@@ -180,3 +180,18 @@ func TestWriteCsvAgentColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOffset(t *testing.T) {
+	cases := []struct{ page, size, want int }{
+		{1, 10, 0},
+		{2, 10, 10},
+		{0, 10, 0},
+		{-2, 10, 0},
+		{1, 10000, 0},
+	}
+	for _, tc := range cases {
+		if got := pageOffset(tc.page, tc.size); got != tc.want {
+			t.Fatalf("pageOffset(%d, %d) = %d, want %d", tc.page, tc.size, got, tc.want)
+		}
+	}
+}

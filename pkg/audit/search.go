@@ -140,6 +140,7 @@ func ExportAuditLog(c *gin.Context) {
 	}
 	if !checkIsAdmin(user.Username) {
 		response.FailReturn(c, errcode.NoAuthority)
+		return
 	}
 
 	var query auditQuery
@@ -148,7 +149,10 @@ func ExportAuditLog(c *gin.Context) {
 		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
-	query.Page = 0
+	// Export is a single unbounded page: From stays at zero. (It used to set
+	// Page = 0, which the offset formula turned into -size and Elasticsearch
+	// answered with 400 — the console's 导出 CSV always ended in a 500.)
+	query.Page = 1
 	query.Size = exportQueryEventMaxSize
 
 	result, err := searchLog(query)
@@ -212,6 +216,15 @@ func writeCsv(events []v1.Event) (bytes.Buffer, *errcode.ErrorInfo) {
 	return *dataBytes, nil
 }
 
+// pageOffset keeps the first page at zero even when a caller leaves Page unset
+// or zero; a negative From is a 400 from Elasticsearch, not an empty page.
+func pageOffset(page, size int) int {
+	if page < 1 {
+		return 0
+	}
+	return (page - 1) * size
+}
+
 func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 
 	var esResult EsResult
@@ -232,7 +245,7 @@ func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 	res, err := client.Search().
 		Index(env.ElasticSearchHost().Index).
 		Query(boolQ).
-		From((query.Page-1)*query.Size).
+		From(pageOffset(query.Page, query.Size)).
 		Size(query.Size).
 		Sort(query.SortBy, query.SortAsc).
 		Do(context.Background())
