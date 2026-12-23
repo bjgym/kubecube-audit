@@ -2,7 +2,10 @@
 # Use of this source code is governed by the MIT license
 # that can be found in the LICENSE file.
 
-FROM golang:1.16 as builder
+ARG GO_IMAGE=golang:1.16
+ARG RUNTIME_IMAGE=alpine:3.13.4
+
+FROM ${GO_IMAGE} as builder
 
 WORKDIR /workspace
 
@@ -13,7 +16,7 @@ COPY . .
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GO111MODULE=on go build -mod=vendor -a -o audit main.go
 
-FROM alpine:3.13.4
+FROM ${RUNTIME_IMAGE}
 WORKDIR /
 COPY --from=builder /workspace/audit .
 

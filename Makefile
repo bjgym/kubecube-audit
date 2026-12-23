@@ -2,7 +2,7 @@
 # Use of this source code is governed by the MIT license
 # that can be found in the LICENSE file.
 
-IMG ?= hub.c.163.com/kubecube/audit:v1.0.0
+IMG ?= docker-hub.gitee.work/gitee-test/audit:v1.2.0
 MULTI_ARCH ?= false
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
