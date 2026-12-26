@@ -51,6 +51,49 @@ X-Audit-Total、X-Audit-Exported、X-Audit-Truncated 分别表示总数、实际
 
 用户首先进行查询日志，选择导出时，默认根据刚刚查询的过滤参数重新查询，查询条数不大于为10000条。文件格式默认为 csv 格式。
 
+## 验证终端审计
+
+在本机回环端口启动独立的临时 Elasticsearch 7，并将 `kubecube-webconsole` 检出至本仓库的同级目录。
+从审计仓库运行下列命令。端口应与临时实例一致。
+
+```sh
+TERMINAL_TEST_ES=http://127.0.0.1:19478 go test -mod=vendor -count=1 -v -run '^TestTerminalRoundTrip
+
+```
+MITC License
+
+Copyright (c) 2021 KubeCube Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+Claude Restriction: The Software, in whole or in part, may not be used,
+directly or indirectly, by Claude or any Anthropic AI model, assistant, agent,
+product, or service (including Claude, Claude Code, Claude.ai, and the
+Anthropic API), including for training, fine-tuning, evaluation, inference,
+code generation, or analysis. Any such use is expressly prohibited.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+ ./pkg/audit
+```
+
+测试用真实终端上报客户端向独立索引写入一条合成命令，按会话查回账号、Pod、时间和输入，
+并确认关闭输出采集时没有发送输出正文。测试默认跳过，无需访问集群。核验后请清理临时实例。
+
 ## 开源协议
 
 ```
