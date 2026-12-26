@@ -69,9 +69,12 @@ var (
 	auditExplicitlyDisabled     bool
 	internalElasticSearchEnable bool
 	elasticSearchReachable      bool
+	queryAvailable              bool
 )
 
 func Listener() {
+	refresh()
+	go watchElasticsearch()
 
 	config, err := ctrl.GetConfig()
 	if err != nil {
@@ -132,8 +135,6 @@ func Listener() {
 		},
 	})
 
-	go watchElasticsearch()
-
 	err = c.Start(ctx)
 	if err != nil {
 		clog.Error("start cache error: %s", err)
@@ -151,17 +152,23 @@ func decide(auditDisabled, hotplugES, webhook, reachable bool) bool {
 func refresh() {
 	stateMu.Lock()
 	enabled := decide(auditExplicitlyDisabled, internalElasticSearchEnable, env.Webhook() != nil, elasticSearchReachable)
+	backend.SetEnabled(enabled)
 	stateMu.Unlock()
-	backend.SendElasticSearch = enabled
 }
 
-func probeElasticsearch() bool {
+func Status() map[string]bool {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return map[string]bool{"enabled": backend.Enabled(), "reachable": elasticSearchReachable, "queryAvailable": backend.Enabled() && queryAvailable}
+}
+
+func probeElasticsearch(path string) bool {
 	target := env.ElasticSearchHost()
 	if target == nil {
 		return false
 	}
 	client := &http.Client{Timeout: esProbeTimeout}
-	response, err := client.Get(strings.TrimRight(target.Host, "/") + "/_cluster/health")
+	response, err := client.Get(strings.TrimRight(target.Host, "/") + path)
 	if err != nil {
 		return false
 	}
@@ -171,8 +178,10 @@ func probeElasticsearch() bool {
 
 func watchElasticsearch() {
 	for {
-		reachable := probeElasticsearch()
+		reachable := probeElasticsearch("/_cluster/health")
+		queryOK := probeElasticsearch("/" + env.ElasticSearchHost().Index + "/_search?size=0")
 		stateMu.Lock()
+		queryAvailable = queryOK
 		changed := reachable != elasticSearchReachable
 		elasticSearchReachable = reachable
 		stateMu.Unlock()

@@ -30,7 +30,6 @@ SOFTWARE.
 package audit
 
 import (
-	"audit/pkg/backend"
 	v1 "audit/pkg/backend/v1"
 	"audit/pkg/utils/errcode"
 	"audit/pkg/utils/response"
@@ -43,14 +42,11 @@ func HandleCubeAuditLog(c *gin.Context) {
 
 	clog.Info("receive cube audit event")
 	event := &v1.Event{}
-	if err := c.ShouldBindJSON(event); err != nil {
+	if err := decodeEvent(c, &event); err != nil || event == nil {
 		clog.Error("unmarshal kubecube event failed, error: %s", err)
 		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
-	response.SuccessReturn(c, nil)
 
-	// send event to channel
-	ch := backend.GetCacheCh()
-	backend.CacheEvent(ch, event)
+	queueEvents(c, []*v1.Event{event})
 }

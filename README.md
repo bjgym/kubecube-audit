@@ -18,6 +18,23 @@ It can help cluster administrator deal with the following issues:
 
 ## Instructions for use
 
+`make` builds `bin/audit` locally. Check `GET /healthz` on the service
+(port 8888 by default). Use `/api/v1/cube/audit` directly or `/api/v1/audit`
+through the frontend gateway. Append `/enabled` for a boolean or `/status`
+for collection, destination reachability and a successful search probe.
+Configure AUDIT_WEBHOOK_HOST, AUDIT_WEBHOOK_INDEX and AUDIT_WEBHOOK_TYPE
+together, or leave all three unset for the bundled Elasticsearch service.
+
+POST to `/k8s`, `/cube`, `/generic` or `/webconsole` under that prefix. A 200
+reports queued events with persistence pending. Correct malformed payloads
+on 400, and check status or retry a smaller batch on 503.
+As a platform administrator, GET the prefix with `?page=1&size=10` for
+the first page. Add `terminalSession` to filter by a terminal session ID.
+GET `/export?preview=true` with the same filters before downloading CSV.
+Check X-Audit-Total, X-Audit-Exported and X-Audit-Truncated on the download.
+Narrow the time range for results above 10,000 rows. Empty results have only
+the CSV header.
+
 - kubecube-audit will also be deployed at the same time as the user "all in one" deployment. It will receive audit logs from KubeCube and Kubernetes.
 
 - The service will send the received logs to the configured Elasticsearch address (if the user has not configured an Elasticsearch address, it will be sent to the internal Elasticsearch).

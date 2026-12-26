@@ -38,6 +38,8 @@ import (
 	"encoding/json"
 	"github.com/kubecube-io/kubecube/pkg/clog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,8 +56,18 @@ const (
 )
 
 var (
-	SendElasticSearch bool
+	sendEnabled uint32
+	queueMu     sync.Mutex
 )
+
+func Enabled() bool { return atomic.LoadUint32(&sendEnabled) == 1 }
+func SetEnabled(on bool) {
+	var v uint32
+	if on {
+		v = 1
+	}
+	atomic.StoreUint32(&sendEnabled, v)
+}
 
 type Backend struct {
 	url                string
@@ -139,6 +151,7 @@ func (b *Backend) sendEvents(events *v1.EventList) {
 				return
 			}
 
+			response.Body.Close()
 			if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
 				clog.Error("send audit event error[%d]", response.StatusCode)
 				return
@@ -206,19 +219,21 @@ func (b *Backend) Run() {
 		if len(events.Items) == 0 {
 			continue
 		}
-		if SendElasticSearch {
+		if Enabled() {
 			go b.sendEvents(events)
 		}
 	}
 }
 
-// send event to cache channel
-func CacheEvent(ch chan *v1.Event, e *v1.Event) {
-	select {
-	case ch <- e:
-		return
-	case <-time.After(CacheTimeout):
-		clog.Info("cache audit event %s timeout", e.RequestId)
-		break
+// Queue a whole request or refuse it so a retry cannot duplicate a prefix.
+func Enqueue(events []*v1.Event) bool {
+	queueMu.Lock()
+	defer queueMu.Unlock()
+	if len(events) > cap(cacheCh)-len(cacheCh) {
+		return false
 	}
+	for _, e := range events {
+		cacheCh <- e
+	}
+	return true
 }

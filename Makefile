@@ -16,6 +16,10 @@ GOFILES=$(shell find . -name "*.go" -type f -not -path "./vendor/*")
 
 all: build
 
+.PHONY: all build
+build:
+	go build -mod=vendor -o bin/audit .
+
 ##@ General
 
 # The help target prints out all targets with their descriptions organized

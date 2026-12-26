@@ -30,7 +30,6 @@ SOFTWARE.
 package audit
 
 import (
-	"audit/pkg/backend"
 	v1 "audit/pkg/backend/v1"
 	"audit/pkg/utils/errcode"
 	"audit/pkg/utils/response"
@@ -61,21 +60,18 @@ func HandleWebconsoleAuditLog(c *gin.Context) {
 
 	clog.Info("receive webconsole audit event")
 	msg := &webconsoleAuditMsg{}
-	if err := c.ShouldBindJSON(msg); err != nil {
+	if err := decodeEvent(c, &msg); err != nil || msg == nil || msg.SessionID == "" || msg.CreateTime.IsZero() || (msg.DataType != "stdin" && msg.DataType != "stdout") {
 		clog.Error("unmarshal event from webconsole err: %v", err)
 		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
-	response.SuccessReturn(c, nil)
 
 	event, err := buildEvent(msg)
 	if err != nil {
-		clog.Error("build event with audit message err: %v", err)
+		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
-	// send event to channel
-	ch := backend.GetCacheCh()
-	backend.CacheEvent(ch, event)
+	queueEvents(c, []*v1.Event{event})
 }
 
 func buildEvent(msg *webconsoleAuditMsg) (*v1.Event, error) {

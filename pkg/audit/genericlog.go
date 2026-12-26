@@ -30,7 +30,6 @@ SOFTWARE.
 package audit
 
 import (
-	"audit/pkg/backend"
 	v1 "audit/pkg/backend/v1"
 	"audit/pkg/utils/errcode"
 	"audit/pkg/utils/response"
@@ -44,15 +43,12 @@ func HandleGenericAuditLog(c *gin.Context) {
 	eventResource := c.Query("resource")
 	clog.Info("receive audit event from %s", eventResource)
 	event := &v1.Event{}
-	if err := c.ShouldBindJSON(event); err != nil {
+	if err := decodeEvent(c, &event); err != nil || event == nil {
 		clog.Error("unmarshal event from %s error: %v", eventResource, err)
 		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
 	event.EventName = "[" + eventResource + "] " + event.EventName
-	response.SuccessReturn(c, nil)
 
-	// send event to channel
-	ch := backend.GetCacheCh()
-	backend.CacheEvent(ch, event)
+	queueEvents(c, []*v1.Event{event})
 }

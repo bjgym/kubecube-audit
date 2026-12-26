@@ -73,10 +73,11 @@ type auditQuery struct {
 	// Agent/MCP filters. They match the optional fields of v1.Event one to
 	// one, so the console can follow one session, group, receipt or tool
 	// across the whole create/permission/call/approve/land chain.
-	SessionUID string `form:"sessionUID,omitempty"`
-	GroupUID   string `form:"groupUID,omitempty"`
-	RequestID  string `form:"requestId,omitempty"`
-	Tool       string `form:"tool,omitempty"`
+	SessionUID      string `form:"sessionUID,omitempty"`
+	GroupUID        string `form:"groupUID,omitempty"`
+	RequestID       string `form:"requestId,omitempty"`
+	TerminalSession string `form:"terminalSession,omitempty"`
+	Tool            string `form:"tool,omitempty"`
 }
 
 type EsResult struct {
@@ -93,7 +94,7 @@ type EsResult struct {
 // @Router /api/v1/cube/audit  [get]
 func SearchAuditLog(c *gin.Context) {
 
-	if !backend.SendElasticSearch {
+	if !backend.Enabled() {
 		response.FailReturn(c, errcode.New(&errcode.ErrorInfo{Code: http.StatusBadRequest, Message: "Audit or ElasticSearch is disabled."}))
 		return
 	}
@@ -162,9 +163,7 @@ func ExportAuditLog(c *gin.Context) {
 		response.FailReturn(c, errcode.InvalidBodyFormat)
 		return
 	}
-	// Export is a single unbounded page: From stays at zero. (It used to set
-	// Page = 0, which the offset formula turned into -size and Elasticsearch
-	// answered with 400 — the console's 导出 CSV always ended in a 500.)
+	// Exports start at the first matching row, regardless of the list page.
 	query.Page = 1
 	query.Size = exportQueryEventMaxSize
 
@@ -173,18 +172,23 @@ func ExportAuditLog(c *gin.Context) {
 		response.FailReturn(c, err)
 		return
 	}
-	if result.Total == 0 {
-		response.FailReturn(c, errcode.NotFound)
+	writeExport(c, result)
+}
+
+func writeExport(c *gin.Context, result EsResult) {
+	count := len(result.Events)
+	truncated := result.Total > int64(count)
+	c.Header("X-Audit-Total", strconv.FormatInt(result.Total, 10))
+	c.Header("X-Audit-Exported", strconv.Itoa(count))
+	c.Header("X-Audit-Truncated", strconv.FormatBool(truncated))
+	if c.Query("preview") == "true" {
+		msg := ""
+		if truncated {
+			msg = "Narrow the time range or export separate batches."
+		}
+		response.SuccessReturn(c, gin.H{"total": result.Total, "exported": count, "limit": exportQueryEventMaxSize, "truncated": truncated, "message": msg})
 		return
 	}
-	//for i := 0; i <= int(result.Total)/exportEventMaxSize; i++ {
-	//	end := 0
-	//	if (i+1)*exportEventMaxSize < int(result.Total) {
-	//		end = (i + 1) * exportEventMaxSize
-	//	} else {
-	//		end = int(result.Total)
-	//	}
-
 	dataBytes, err := writeCsv(result.Events)
 	if err != nil {
 		response.FailReturn(c, err)
@@ -195,7 +199,6 @@ func ExportAuditLog(c *gin.Context) {
 	c.Writer.Header().Set(constants.HttpHeaderContentType, constants.HttpHeaderContentTypeOctet)
 	c.Writer.Header().Set(constants.HttpHeaderContentDisposition, fmt.Sprintf("attachment;filename=%s.csv", fileName))
 	c.Data(http.StatusOK, "text/csv", dataBytes.Bytes())
-	//}
 
 }
 
@@ -248,6 +251,7 @@ func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 		return esResult, errcode.InternalServerError
 	}
 
+	defer client.Stop()
 	// structure filter
 	boolQ := buildQuery(query)
 
@@ -257,6 +261,7 @@ func searchLog(query auditQuery) (EsResult, *errcode.ErrorInfo) {
 
 	res, err := client.Search().
 		Index(env.ElasticSearchHost().Index).
+		TrackTotalHits(true).
 		Query(boolQ).
 		From(pageOffset(query.Page, query.Size)).
 		Size(query.Size).
@@ -334,6 +339,9 @@ func buildQuery(query auditQuery) *elastic.BoolQuery {
 	}
 
 	// filter the agent session, resource group, receipt and tool
+	if strings.TrimSpace(query.TerminalSession) != "" {
+		boolQ.Must(elastic.NewMatchPhraseQuery("RequestId", query.TerminalSession))
+	}
 	if len(strings.TrimSpace(query.SessionUID)) > 0 {
 		boolQ.Must(elastic.NewMatchQuery("SessionUID", query.SessionUID))
 	}
@@ -372,5 +380,5 @@ func checkIsAdmin(userName string) bool {
 }
 
 func IsEnabled(c *gin.Context) {
-	response.SuccessReturn(c, backend.SendElasticSearch)
+	response.SuccessReturn(c, backend.Enabled())
 }

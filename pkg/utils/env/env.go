@@ -29,7 +29,11 @@ SOFTWARE.
 
 package env
 
-import "os"
+import (
+	"fmt"
+	"os"
+	"strings"
+)
 
 const (
 	defaultEsHost  = "http://elasticsearch-master.elasticsearch:9200"
@@ -45,13 +49,29 @@ type EsWebhook struct {
 }
 
 func Webhook() *EsWebhook {
-	host := os.Getenv("AUDIT_WEBHOOK_HOST")
-	index := os.Getenv("AUDIT_WEBHOOK_INDEX")
-	types := os.Getenv("AUDIT_WEBHOOK_TYPE")
+	host := strings.TrimSpace(os.Getenv("AUDIT_WEBHOOK_HOST"))
+	index := strings.TrimSpace(os.Getenv("AUDIT_WEBHOOK_INDEX"))
+	types := strings.TrimSpace(os.Getenv("AUDIT_WEBHOOK_TYPE"))
 	if host == "" || index == "" || types == "" {
 		return nil
 	}
 	return &EsWebhook{host, index, types}
+}
+
+// Validate before starting any clients. A partial override must never
+// redirect audit events to the default installation.
+func Validate() error {
+	keys := []string{"AUDIT_WEBHOOK_HOST", "AUDIT_WEBHOOK_INDEX", "AUDIT_WEBHOOK_TYPE"}
+	var missing []string
+	for _, k := range keys {
+		if strings.TrimSpace(os.Getenv(k)) == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) > 0 && len(missing) < len(keys) {
+		return fmt.Errorf("incomplete audit destination, set %s or unset all AUDIT_WEBHOOK_* fields", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func ElasticSearchHost() *EsWebhook {

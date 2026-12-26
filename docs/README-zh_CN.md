@@ -16,6 +16,19 @@ kubecube-audit 为 KubeCube 提供审计服务，对 KubeCube 和 K8s 产生的�
 
 ## 使用说明
 
+`make` 在本地构建 `bin/audit`。直连默认端口 8888，先访问 `GET /healthz`。
+服务前缀为 `/api/v1/cube/audit`，经前端网关时用 `/api/v1/audit`。
+在前缀后加 `/enabled` 查询开关，加 `/status` 分别检查采集、目标可达和索引查询探针。
+外部目标须同时设置 AUDIT_WEBHOOK_HOST、AUDIT_WEBHOOK_INDEX 和 AUDIT_WEBHOOK_TYPE，
+三者全空时使用内置 Elasticsearch。
+
+向前缀下的 `/k8s`、`/cube`、`/generic` 或 `/webconsole` 提交事件。
+200 表示已入队，持久化仍在等待。400 需更正格式，503 时检查状态或减小批次。
+管理员在前缀后加 `?page=1&size=10` 查询第一页，终端会话可按 `terminalSession` 筛选。
+导出前以相同条件访问 `/export?preview=true` 核对命中数和可导出数。下载响应中的
+X-Audit-Total、X-Audit-Exported、X-Audit-Truncated 分别表示总数、实际行数及是否截断。
+超过一万条时缩小时间范围，空结果只包含表头。
+
 - kubecube-audit 服务在用户一键部署时也会同时部署，接收来自 KubeCube 和 Kubernetes 的审计日志。
 
 - 该服务会将接收到的日志发送到配置的 Elasticsearch 地址（如果用户未配置 Elasticsearch 地址，发送到内部 Elasticsearch）。

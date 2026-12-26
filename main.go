@@ -31,6 +31,7 @@ package main
 
 import (
 	"flag"
+	"log"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kubecube-io/kubecube/pkg/clients"
@@ -52,9 +53,12 @@ const apiPathAuditRoot = "/api/v1/cube/audit"
 // @description This is KubeCube-Audit api documentation.
 func main() {
 
-	clients.InitCubeClientSetWithOpts(nil)
 	logLevel := flag.String("log-level", "info", "log level")
 	flag.Parse()
+	if err := env.Validate(); err != nil {
+		log.Fatal(err)
+	}
+	clients.InitCubeClientSetWithOpts(nil)
 	clog.InitCubeLoggerWithOpts(&clog.Config{
 		LogLevel:        *logLevel,
 		StacktraceLevel: "error",
@@ -69,6 +73,7 @@ func main() {
 	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler, url))
 
 	router.GET(apiPathAuditRoot+"/enabled", audit.IsEnabled)
+	router.GET(apiPathAuditRoot+"/status", func(c *gin.Context) { c.JSON(200, listener.Status()) })
 	router.POST(apiPathAuditRoot+"/k8s", audit.HandleK8sAuditLog)
 	router.POST(apiPathAuditRoot+"/cube", audit.HandleCubeAuditLog)
 	router.POST(apiPathAuditRoot+"/webconsole", audit.HandleWebconsoleAuditLog)
