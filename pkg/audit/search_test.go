@@ -208,3 +208,38 @@ func TestPageOffset(t *testing.T) {
 		}
 	}
 }
+
+func TestEventRequestAndStatusFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, category := range []string{"success", "failed", "invalid"} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/v1/audit?eventRequestId=event-987&requestId=receipt-23&responseClass="+category, nil)
+		var query auditQuery
+		err := ctx.Bind(&query)
+		if category == "invalid" {
+			if err == nil {
+				t.Fatal("invalid status class was accepted")
+			}
+			continue
+		}
+		if err != nil || query.EventRequestID != "event-987" || query.RequestID != "receipt-23" || query.ResponseClass != category {
+			t.Fatalf("binding: %+v, %v", query, err)
+		}
+		source, err := buildQuery(query).Source()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"RequestId.keyword", "event-987", "RequestID", "receipt-23", "ResponseStatus", "400"} {
+			if !strings.Contains(string(data), part) {
+				t.Errorf("missing %q in %s", part, data)
+			}
+		}
+		if strings.Contains(string(data), "200") != (category == "success") {
+			t.Errorf("incorrect class bounds: %s", data)
+		}
+	}
+}

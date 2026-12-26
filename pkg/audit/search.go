@@ -63,6 +63,8 @@ type auditQuery struct {
 	ResourceName    string `form:"resourceName,omitempty"`
 	EventName       string `form:"eventName,omitempty"`
 	ResponseStatus  int    `form:"responseStatus,omitempty"`
+	ResponseClass   string `form:"responseClass,omitempty" binding:"omitempty,oneof=success failed"`
+	EventRequestID  string `form:"eventRequestId,omitempty"`
 	StartTime       int64  `form:"startTime,omitempty"`
 	EndTime         int64  `form:"endTime,omitempty"`
 	Page            int    `form:"page,omitempty"`
@@ -336,6 +338,17 @@ func buildQuery(query auditQuery) *elastic.BoolQuery {
 	// filter status code
 	if query.ResponseStatus > 0 {
 		boolQ.Filter(elastic.NewTermQuery("ResponseStatus", query.ResponseStatus))
+	}
+
+	switch query.ResponseClass {
+	case "success":
+		boolQ.Filter(elastic.NewRangeQuery("ResponseStatus").Gte(200).Lt(400))
+	case "failed":
+		boolQ.Filter(elastic.NewRangeQuery("ResponseStatus").Gte(400))
+	}
+	// RequestId identifies the event. RequestID is a separate agent receipt.
+	if id := strings.TrimSpace(query.EventRequestID); id != "" {
+		boolQ.Filter(elastic.NewBoolQuery().Should(elastic.NewTermQuery("RequestId.keyword", id), elastic.NewTermQuery("RequestId", id)).MinimumNumberShouldMatch(1))
 	}
 
 	// filter the agent session, resource group, receipt and tool
